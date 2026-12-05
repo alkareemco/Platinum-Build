@@ -1,0 +1,6 @@
+{
+  "name": "APK Generator",
+  "description": "Automated Android APK Generator for React/Vite/Capacitor projects via GitHub Actions",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
