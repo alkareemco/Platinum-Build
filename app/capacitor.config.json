@@ -1,0 +1,15 @@
+{
+  "appId": "com.alkareemco.latinumuild",
+  "appName": "Platinum Build",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#488AFF"
+    }
+  }
+}
