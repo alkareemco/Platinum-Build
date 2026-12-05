@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { AppConfig, GitHubUser } from '../types';
 import { generateWorkflowYaml, generateCapacitorConfig } from '../utils/yamlGenerator';
-import { createRepository, getOrCreateRepository, pushFilesToRepo, triggerWorkflowDispatch, validateToken } from '../utils/githubApi';
+import { createRepository, getOrCreateRepository, pushFilesToRepo, triggerWorkflowDispatch, validateToken, cleanupLegacyWorkflows } from '../utils/githubApi';
 import JSZip from 'jszip';
 
 interface NewProjectWizardProps {
@@ -290,11 +290,36 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       
       setBuildProgress('Menyiapkan konfigurasi build...');
 
+      await cleanupLegacyWorkflows(token, targetOwner, repoName);
+
+      const finalWorkflowYaml = generateWorkflowYaml({
+        appName,
+        appId: packageId,
+        zipFileName: zipFile ? zipFile.name : rebuildApp ? rebuildApp.zipFileName : selectedRecentApp ? selectedRecentApp.zipFileName : 'app-source.zip',
+        unzipFolder: 'app',
+        nodeVersion,
+        javaVersion,
+        buildType,
+        targetPlatform,
+        androidKeystoreBase64,
+        androidKeystorePassword,
+        androidKeyAlias,
+        androidKeyPassword,
+        iosCertificateBase64,
+        iosCertificatePassword,
+        iosProvisioningProfileBase64,
+        enableGeminiKey,
+        geminiApiKey,
+        customSecrets,
+        outputType,
+        branch: activeBranch,
+      });
+
       const commitFiles: { path: string; content: string | Uint8Array; isBinary?: boolean }[] = [];
 
       commitFiles.push({
         path: '.github/workflows/build-apk.yml',
-        content: generatedYaml,
+        content: finalWorkflowYaml,
       });
 
       commitFiles.push({

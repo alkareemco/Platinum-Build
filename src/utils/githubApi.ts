@@ -245,6 +245,41 @@ export async function triggerWorkflowDispatch(
   });
 }
 
+export async function cleanupLegacyWorkflows(
+  token: string,
+  owner: string,
+  repo: string
+): Promise<void> {
+  try {
+    const items = await getRepoContents(token, owner, repo, '.github/workflows');
+    for (const item of items) {
+      if (
+        item.type === 'file' &&
+        item.name !== 'build-apk.yml' &&
+        (item.name.endsWith('.yml') || item.name.endsWith('.yaml'))
+      ) {
+        try {
+          const { content, sha } = await getFileContent(token, owner, repo, item.path);
+          if (content.includes('setup-android')) {
+            await deleteRepoFile(
+              token,
+              owner,
+              repo,
+              item.path,
+              `Remove legacy workflow ${item.name}`,
+              sha
+            );
+          }
+        } catch {
+          // ignore unreadable workflow file
+        }
+      }
+    }
+  } catch {
+    // .github/workflows may not exist yet
+  }
+}
+
 export async function ensureWorkflowAndTrigger(
   token: string,
   owner: string,
@@ -253,12 +288,24 @@ export async function ensureWorkflowAndTrigger(
 ) {
   const octokit = getOctokit(token);
 
-  // 1. Always update workflow file on GitHub first so it uses Node 22 and updated steps
+  let defaultBranch = appConfig?.branch || 'main';
+  try {
+    const repoInfo = await octokit.rest.repos.get({ owner, repo });
+    if (repoInfo.data.default_branch) {
+      defaultBranch = repoInfo.data.default_branch;
+    }
+  } catch {
+    // keep fallback branch
+  }
+
+  await cleanupLegacyWorkflows(token, owner, repo);
+
   const yamlContent = generateWorkflowYaml({
     ...appConfig,
     appName: appConfig?.appName || repo,
     repoName: repo,
-    nodeVersion: '22',
+    branch: defaultBranch,
+    nodeVersion: appConfig?.nodeVersion || '22',
   });
   const capConfig = generateCapacitorConfig(
     appConfig?.appName || repo,
@@ -276,26 +323,25 @@ export async function ensureWorkflowAndTrigger(
           content: yamlContent,
         },
         {
-          path: 'app/capacitor.config.json',
+          path: 'capacitor.config.json',
           content: capConfig,
         },
       ],
-      `Update GitHub Actions workflow to Node 22`
+      `Update GitHub Actions workflow`
     );
   } catch (err) {
     console.warn('Could not push updated workflow file:', err);
   }
 
-  // 2. Trigger workflow dispatch
   try {
     await octokit.rest.actions.createWorkflowDispatch({
       owner,
       repo,
       workflow_id: 'build-apk.yml',
-      ref: 'main',
+      ref: defaultBranch,
     });
-  } catch (err) {
-    console.log('Workflow dispatch triggered or triggered via commit event');
+  } catch {
+    console.log('Workflow triggered via commit event');
   }
 }
 
