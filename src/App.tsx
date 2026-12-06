@@ -6,6 +6,7 @@ import { GitHubExplorerModal } from './components/GitHubExplorerModal';
 import { RepositoryList } from './components/RepositoryList';
 import { BuildLogsModal } from './components/BuildLogsModal';
 import { ProfileDrawer } from './components/ProfileDrawer';
+import { OnboardingTutorialModal } from './components/OnboardingTutorialModal';
 import { AppConfig, GitHubUser } from './types';
 import { validateToken, getUserRepositories, getWorkflowRuns } from './utils/githubApi';
 
@@ -59,8 +60,12 @@ export default function App() {
     return [];
   });
 
+  const [isTutorialOpen, setIsTutorialOpen] = useState(() => {
+    return !localStorage.getItem('tutorial_completed') && !localStorage.getItem('github_pat');
+  });
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(() => {
-    return !localStorage.getItem('setup_completed');
+    const tutorialDone = Boolean(localStorage.getItem('tutorial_completed'));
+    return tutorialDone && !localStorage.getItem('setup_completed');
   });
   const [isNewProjectOpen, setIsNewProjectOpen] = useState(false);
   const [rebuildTargetApp, setRebuildTargetApp] = useState<AppConfig | null>(null);
@@ -277,6 +282,21 @@ export default function App() {
         onSelectAppForLogs={(app) => setSelectedAppLogs(app)}
         onQuickRebuild={handleOpenRebuildWizard}
         onLogout={() => handleSaveToken('', '', null)}
+        onOpenTutorial={() => setIsTutorialOpen(true)}
+      />
+
+      <OnboardingTutorialModal
+        isOpen={isTutorialOpen}
+        onSkipToAccount={() => {
+          localStorage.setItem('tutorial_completed', 'true');
+          setIsTutorialOpen(false);
+          setIsTokenModalOpen(true);
+        }}
+        onCompleteToAccount={() => {
+          localStorage.setItem('tutorial_completed', 'true');
+          setIsTutorialOpen(false);
+          setIsTokenModalOpen(true);
+        }}
       />
 
       <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-400">

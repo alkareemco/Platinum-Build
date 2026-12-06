@@ -20,7 +20,9 @@ import {
   Image as ImageIcon,
   Key,
   Plus,
-  Trash2
+  Trash2,
+  FolderGit2,
+  Search
 } from 'lucide-react';
 import { AppConfig, GitHubUser } from '../types';
 import { generateWorkflowYaml, generateCapacitorConfig } from '../utils/yamlGenerator';
@@ -54,15 +56,18 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
   const isRebuildMode = Boolean(rebuildApp);
   const isLoggedIn = Boolean(user && token);
 
-  const recent3 = isLoggedIn ? (recentApps || []).slice(0, 3) : [];
-  const initialApp = rebuildApp || (recent3.length > 0 ? recent3[0] : null);
+  const [isRepoPickerOpen, setIsRepoPickerOpen] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
+  const [showZipOverwriteWarning, setShowZipOverwriteWarning] = useState(false);
+  const [dontRemindZipOverwrite, setDontRemindZipOverwrite] = useState(false);
+  const [step1Error, setStep1Error] = useState<string | null>(null);
 
   // App Metadata
-  const [appName, setAppName] = useState(initialApp ? initialApp.appName : 'My App');
-  const [packageId, setPackageId] = useState(initialApp ? initialApp.appId : 'com.example.myapp');
-  const [repoName, setRepoName] = useState(initialApp ? initialApp.repoName : 'my-app');
-  const [isPrivate, setIsPrivate] = useState(initialApp ? initialApp.isPrivate : false);
-  const [selectedRecentApp, setSelectedRecentApp] = useState<AppConfig | null>(rebuildApp ? null : initialApp);
+  const [appName, setAppName] = useState(rebuildApp ? rebuildApp.appName : '');
+  const [packageId, setPackageId] = useState(rebuildApp ? rebuildApp.appId : '');
+  const [repoName, setRepoName] = useState(rebuildApp ? rebuildApp.repoName : '');
+  const [isPrivate, setIsPrivate] = useState(rebuildApp ? rebuildApp.isPrivate : false);
+  const [selectedRecentApp, setSelectedRecentApp] = useState<AppConfig | null>(null);
   const [zipFile, setZipFile] = useState<File | null>(null);
 
   // App Icon Upload
@@ -117,6 +122,11 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
     setZipFile(null);
     setZipBuffer(null);
     setBuildError(null);
+    setStep1Error(null);
+    setIsRepoPickerOpen(false);
+    setRepoSearch('');
+    setShowZipOverwriteWarning(false);
+    setDontRemindZipOverwrite(false);
     setCompletedApp(null);
     setIsBuilding(false);
     setStep(1);
@@ -141,44 +151,47 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
       setIosCertificateBase64(rebuildApp.iosCertificateBase64 || '');
       setIosCertificatePassword(rebuildApp.iosCertificatePassword || '');
       setIosProvisioningProfileBase64(rebuildApp.iosProvisioningProfileBase64 || '');
-    } else if (isLoggedIn && recentApps && recentApps.length > 0) {
-      const first = recentApps[0];
-      setSelectedRecentApp(first);
-      setAppName(first.appName || 'My App');
-      setPackageId(first.appId || 'com.example.myapp');
-      setRepoName(first.repoName || 'my-app');
-      setIsPrivate(Boolean(first.isPrivate));
-      if (first.nodeVersion) setNodeVersion(first.nodeVersion);
-      if (first.javaVersion) setJavaVersion(first.javaVersion);
-      if (first.buildType) setBuildType(first.buildType);
-      if (first.targetPlatform) setTargetPlatform(first.targetPlatform);
-      if (first.enableGeminiKey !== undefined) setEnableGeminiKey(first.enableGeminiKey);
-      if (first.geminiApiKey) setGeminiApiKey(first.geminiApiKey);
     } else {
-      const defaultOwner = isLoggedIn && user?.login ? user.login.toLowerCase().replace(/[^a-z0-9]/g, '') : 'example';
       setSelectedRecentApp(null);
-      setAppName('My App');
-      setPackageId(`com.${defaultOwner}.myapp`);
-      setRepoName('my-app');
+      setAppName('');
+      setPackageId('');
+      setRepoName('');
       setIsPrivate(false);
+      setNodeVersion('22');
+      setJavaVersion('21');
+      setBuildType('debug');
+      setTargetPlatform('android');
+      setEnableGeminiKey(false);
+      setGeminiApiKey('');
+      setOutputType('both');
     }
   }, [isOpen, rebuildApp, isLoggedIn]);
 
   if (!isOpen) return null;
 
-  const handleSelectRecentApp = (app: AppConfig) => {
+  const handleSelectNewMode = () => {
+    setSelectedRecentApp(null);
+    setAppName('');
+    setPackageId('');
+    setRepoName('');
+    setIsPrivate(false);
+    setStep1Error(null);
+  };
+
+  const handleSelectExistingRepo = (app: AppConfig) => {
     setSelectedRecentApp(app);
-    setZipFile(null);
-    setZipBuffer(null);
     setAppName(app.appName);
     setPackageId(app.appId);
     setRepoName(app.repoName);
+    setIsPrivate(Boolean(app.isPrivate));
     if (app.nodeVersion) setNodeVersion(app.nodeVersion);
     if (app.javaVersion) setJavaVersion(app.javaVersion);
     if (app.buildType) setBuildType(app.buildType);
     if (app.targetPlatform) setTargetPlatform(app.targetPlatform);
     if (app.enableGeminiKey !== undefined) setEnableGeminiKey(app.enableGeminiKey);
     if (app.geminiApiKey) setGeminiApiKey(app.geminiApiKey);
+    setIsRepoPickerOpen(false);
+    setStep1Error(null);
   };
 
   const handleIconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -214,23 +227,68 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setZipFile(file);
-      setSelectedRecentApp(null);
+      setStep1Error(null);
       try {
         const buf = await file.arrayBuffer();
         setZipBuffer(new Uint8Array(buf));
       } catch (err) {
         console.error('Pre-buffering zip failed:', err);
       }
-      const nameWithoutExt = file.name.replace(/\.zip$/i, '');
-      const formattedName = nameWithoutExt
-        .split(/[-_]/)
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
-      setAppName(formattedName);
-      const slug = nameWithoutExt.toLowerCase().replace(/[^a-z0-9]/g, '-');
-      setRepoName(slug);
-      setPackageId(`com.${user?.login || 'example'}.${slug.replace(/[^a-z0-9]/g, '')}`);
+      if (!selectedRecentApp) {
+        const nameWithoutExt = file.name.replace(/\.zip$/i, '');
+        const formattedName = nameWithoutExt
+          .split(/[-_]/)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
+        if (!appName.trim()) setAppName(formattedName);
+        const slug = nameWithoutExt.toLowerCase().replace(/[^a-z0-9]/g, '-');
+        if (!repoName.trim()) setRepoName(slug);
+        if (!packageId.trim()) {
+          setPackageId(`com.${user?.login || 'example'}.${slug.replace(/[^a-z0-9]/g, '')}`);
+        }
+      }
     }
+  };
+
+  const isTargetingExistingRepo = Boolean(
+    isRebuildMode ||
+      selectedRecentApp ||
+      (repoName.trim() &&
+        recentApps.some(
+          (r) => r.repoName.toLowerCase() === repoName.trim().toLowerCase()
+        ))
+  );
+
+  const handleNextStep = () => {
+    if (step === 1) {
+      if (!appName.trim() || !packageId.trim() || !repoName.trim()) {
+        setStep1Error('Lengkapi Nama Aplikasi, Package ID, dan Nama Repositori terlebih dahulu.');
+        return;
+      }
+      setStep1Error(null);
+
+      if (zipFile && isTargetingExistingRepo) {
+        const skipWarning = localStorage.getItem('skip_zip_overwrite_warning') === 'true';
+        if (!skipWarning) {
+          setShowZipOverwriteWarning(true);
+          return;
+        }
+      }
+      setStep(2);
+      return;
+    }
+
+    if (step === 2) {
+      setStep(3);
+    }
+  };
+
+  const handleConfirmZipOverwrite = () => {
+    if (dontRemindZipOverwrite) {
+      localStorage.setItem('skip_zip_overwrite_warning', 'true');
+    }
+    setShowZipOverwriteWarning(false);
+    setStep(2);
   };
 
   const generatedYaml = generateWorkflowYaml({
@@ -275,14 +333,17 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         currentUser = await validateToken(token);
       }
 
-      const targetOwner = (isRebuildMode && rebuildApp?.ownerLogin) ? rebuildApp.ownerLogin : currentUser.login;
+      const targetOwner =
+        (isRebuildMode && rebuildApp?.ownerLogin) ||
+        selectedRecentApp?.ownerLogin ||
+        currentUser.login;
 
       setBuildProgress(
-        isRebuildMode
+        isTargetingExistingRepo
           ? `Menghubungkan ke ${targetOwner}/${repoName}...`
           : `Membuat repositori ${targetOwner}/${repoName}...`
       );
-      const repoData = isRebuildMode
+      const repoData = isTargetingExistingRepo
         ? await getOrCreateRepository(token, targetOwner, repoName, isPrivate, `${appName}`)
         : await createRepository(token, repoName, isPrivate, `${appName}`);
 
@@ -591,18 +652,46 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>Sumber GitHub</span>
                     </div>
-                    <p className="text-[11px] text-slate-600 leading-relaxed font-mono">
+                    <p className="text-[11px] text-slate-600 leading-relaxed font-mono truncate">
                       {rebuildApp?.ownerLogin || user?.login || 'user'}/{repoName}
                     </p>
                   </div>
 
-                  <div>
-                    <label className="block text-slate-700 font-medium mb-1">Icon Aplikasi (Opsional)</label>
+                  <label className="border border-dashed border-slate-300 hover:border-slate-900 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-slate-100/70 transition h-28">
+                    {iconPreviewUrl ? (
+                      <div className="flex items-center space-x-2">
+                        <img src={iconPreviewUrl} alt="Preview" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
+                        <span className="font-medium text-slate-900 text-xs truncate max-w-[140px]">{iconFile?.name}</span>
+                      </div>
+                    ) : (
+                      <>
+                        <ImageIcon className="w-5 h-5 text-slate-600 mb-1" />
+                        <span className="font-medium text-slate-800 text-center">Unggah Icon</span>
+                        <span className="text-[10px] text-slate-500 text-center">PNG, JPG</span>
+                      </>
+                    )}
+                    <input type="file" accept="image/png, image/jpeg, image/jpg" onChange={handleIconUpload} className="hidden" />
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="border border-dashed border-slate-300 hover:border-slate-900 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-slate-100/70 transition h-28">
+                      <FileArchive className="w-5 h-5 text-slate-600 mb-1" />
+                      <span className="font-medium text-slate-800 text-center truncate max-w-full px-2">
+                        {zipFile ? zipFile.name : 'Unggah ZIP'}
+                      </span>
+                      <span className="text-[10px] text-slate-500 text-center">
+                        Format ZIP
+                      </span>
+                      <input type="file" accept=".zip" onChange={handleZipUpload} className="hidden" />
+                    </label>
+
                     <label className="border border-dashed border-slate-300 hover:border-slate-900 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-slate-100/70 transition h-28">
                       {iconPreviewUrl ? (
                         <div className="flex items-center space-x-2">
                           <img src={iconPreviewUrl} alt="Preview" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
-                          <span className="font-medium text-slate-900 text-xs truncate max-w-[140px]">{iconFile?.name}</span>
+                          <span className="font-medium text-slate-900 text-xs truncate max-w-[120px]">{iconFile?.name}</span>
                         </div>
                       ) : (
                         <>
@@ -613,43 +702,6 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                       )}
                       <input type="file" accept="image/png, image/jpeg, image/jpg" onChange={handleIconUpload} className="hidden" />
                     </label>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-slate-700 font-medium mb-1">Arsip Proyek</label>
-                      <label className="border border-dashed border-slate-300 hover:border-slate-900 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-slate-100/70 transition h-28">
-                        <FileArchive className="w-5 h-5 text-slate-600 mb-1" />
-                        <span className="font-medium text-slate-800 text-center truncate max-w-full px-2">
-                          {zipFile ? zipFile.name : 'Unggah ZIP'}
-                        </span>
-                        <span className="text-[10px] text-slate-500 text-center">
-                          Format ZIP
-                        </span>
-                        <input type="file" accept=".zip" onChange={handleZipUpload} className="hidden" />
-                      </label>
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-700 font-medium mb-1">Icon Aplikasi</label>
-                      <label className="border border-dashed border-slate-300 hover:border-slate-900 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-slate-100/70 transition h-28">
-                        {iconPreviewUrl ? (
-                          <div className="flex items-center space-x-2">
-                            <img src={iconPreviewUrl} alt="Preview" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
-                            <span className="font-medium text-slate-900 text-xs truncate max-w-[120px]">{iconFile?.name}</span>
-                          </div>
-                        ) : (
-                          <>
-                            <ImageIcon className="w-5 h-5 text-slate-600 mb-1" />
-                            <span className="font-medium text-slate-800 text-center">Unggah Icon</span>
-                            <span className="text-[10px] text-slate-500 text-center">PNG, JPG</span>
-                          </>
-                        )}
-                        <input type="file" accept="image/png, image/jpeg, image/jpg" onChange={handleIconUpload} className="hidden" />
-                      </label>
-                    </div>
                   </div>
 
                   {!isLoggedIn ? (
@@ -669,49 +721,44 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
                         <span>Isi Key dan Username</span>
                       </button>
                     </div>
-                  ) : recent3 && recent3.length > 0 ? (
-                    <div>
-                      <div className="text-slate-600 mb-2 font-medium">3 Repositori Terakhir</div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        {recent3.map((app) => (
-                          <div
-                            key={app.id}
-                            onClick={() => handleSelectRecentApp(app)}
-                            className={`p-3 rounded-xl border cursor-pointer transition flex items-start space-x-3 ${
-                              selectedRecentApp?.id === app.id && !zipFile
-                                ? 'bg-slate-900 border-slate-900 text-white'
-                                : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300'
-                            }`}
-                          >
-                            <div
-                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 font-semibold ${
-                                selectedRecentApp?.id === app.id && !zipFile
-                                  ? 'bg-white text-slate-900'
-                                  : 'bg-slate-200 text-slate-800'
-                              }`}
-                            >
-                              {(app.appName || 'A').charAt(0).toUpperCase()}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="font-semibold text-xs flex items-center justify-between">
-                                <span className="truncate">{app.appName}</span>
-                                {selectedRecentApp?.id === app.id && !zipFile && (
-                                  <Check className="w-3.5 h-3.5 text-white shrink-0 ml-1" />
-                                )}
-                              </div>
-                              <div
-                                className={`text-[10px] font-mono truncate ${
-                                  selectedRecentApp?.id === app.id && !zipFile ? 'text-slate-300' : 'text-slate-500'
-                                }`}
-                              >
-                                {app.appId}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={handleSelectNewMode}
+                        className={`p-3 rounded-xl border transition flex items-center justify-center space-x-2 text-xs font-medium ${
+                          !selectedRecentApp
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                        <span>New</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsRepoPickerOpen(true)}
+                        className={`p-3 rounded-xl border transition flex items-center justify-center space-x-2 text-xs font-medium min-w-0 ${
+                          selectedRecentApp
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {selectedRecentApp ? selectedRecentApp.repoName : 'Pilih Repo'}
+                        </span>
+                      </button>
                     </div>
-                  ) : null}
+                  )}
+                </div>
+              )}
+
+              {step1Error && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{step1Error}</span>
                 </div>
               )}
 
@@ -1303,7 +1350,7 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
 
             {step < 3 ? (
               <button
-                onClick={() => setStep((s) => (s + 1) as any)}
+                onClick={handleNextStep}
                 className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs transition"
               >
                 Lanjut
@@ -1332,6 +1379,132 @@ export const NewProjectWizard: React.FC<NewProjectWizardProps> = ({
         )}
 
       </div>
+
+      {/* Repo Picker Popup */}
+      {isRepoPickerOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-slate-800 flex flex-col max-h-[80vh]">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <FolderGit2 className="w-4 h-4 text-slate-300" />
+                <h4 className="font-semibold text-sm">Pilih Repositori</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRepoPickerOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-slate-200 bg-slate-50">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder="Cari repositori..."
+                  className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 overflow-y-auto space-y-2 flex-1">
+              {recentApps.filter(
+                (a) =>
+                  a.repoName.toLowerCase().includes(repoSearch.toLowerCase()) ||
+                  a.appName.toLowerCase().includes(repoSearch.toLowerCase())
+              ).length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  Belum ada repositori tersedia.
+                </div>
+              ) : (
+                recentApps
+                  .filter(
+                    (a) =>
+                      a.repoName.toLowerCase().includes(repoSearch.toLowerCase()) ||
+                      a.appName.toLowerCase().includes(repoSearch.toLowerCase())
+                  )
+                  .map((app) => (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => handleSelectExistingRepo(app)}
+                      className={`w-full p-3 rounded-xl border text-left transition flex items-center justify-between gap-3 ${
+                        selectedRecentApp?.id === app.id
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-slate-50 border-slate-200 hover:border-slate-400 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">{app.appName}</div>
+                        <div
+                          className={`text-[11px] font-mono truncate ${
+                            selectedRecentApp?.id === app.id ? 'text-slate-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {app.repoName} • {app.appId}
+                        </div>
+                      </div>
+                      {selectedRecentApp?.id === app.id && (
+                        <Check className="w-4 h-4 text-white shrink-0" />
+                      )}
+                    </button>
+                  ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ZIP Overwrite Warning Popup */}
+      {showZipOverwriteWarning && (
+        <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl text-slate-800 space-y-4">
+            <div className="flex items-start space-x-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="font-semibold text-sm text-slate-900">Konfirmasi Timpa Repositori</h4>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  File ZIP yang Anda unggah akan menimpa seluruh isi proyek sebelumnya di repositori{' '}
+                  <strong className="font-mono text-slate-900">{repoName}</strong> dan menjadikannya kode terbaru untuk membangun APK.
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-center space-x-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-xs text-slate-700 select-none">
+              <input
+                type="checkbox"
+                checked={dontRemindZipOverwrite}
+                onChange={(e) => setDontRemindZipOverwrite(e.target.checked)}
+                className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+              />
+              <span>Untuk seterusnya jangan ingatkan lagi</span>
+            </label>
+
+            <div className="flex items-center justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowZipOverwriteWarning(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 transition"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmZipOverwrite}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+              >
+                Paham, Lanjut
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

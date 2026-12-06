@@ -22,12 +22,15 @@ export function generateWorkflowYaml(config: Partial<AppConfig>): string {
     emailRecipients = '',
   } = config;
 
-  const sanitizeName = appName.toLowerCase().replace(/[^a-z0-9]/g, '-');
+  const sanitizeName = appName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'app';
+  const apkSlug = appName.toLowerCase().replace(/[^a-z0-9]/g, '') || sanitizeName.replace(/-/g, '') || 'app';
+  const namedApkFile = `${apkSlug}-${buildType}.apk`;
   const apkArtifactName = `${sanitizeName}-${buildType}-apk`;
   const gradleTask = buildType === 'release' ? 'assembleRelease' : 'assembleDebug';
+  const namedApkFullPath = `${unzipFolder}/android/app/build/outputs/apk/${buildType}/${namedApkFile}`;
   const apkPath = buildType === 'release' 
-    ? `${unzipFolder}/android/app/build/outputs/apk/release/*.apk\n          ${unzipFolder}/android/app/build/outputs/bundle/release/*.aab`
-    : `${unzipFolder}/android/app/build/outputs/apk/debug/app-debug.apk`;
+    ? `${namedApkFullPath}\n          ${unzipFolder}/android/app/build/outputs/bundle/release/*.aab`
+    : namedApkFullPath;
 
   const directGeminiKeyBlock = config.geminiApiKey ? `
             echo "GEMINI_API_KEY=${config.geminiApiKey}" >> .env
@@ -607,6 +610,20 @@ export function generateWorkflowYaml(config: Partial<AppConfig>): string {
           ./gradlew ${gradleTask} --no-daemon
           if [ "${buildType}" = "release" ]; then ./gradlew bundleRelease --no-daemon || true; fi
 ${androidSignStep}
+      - name: Prepare named APK for Release
+        working-directory: ${unzipFolder}/android
+        run: |
+          if [ "${buildType}" = "release" ]; then
+            if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+              cp "app/build/outputs/apk/release/app-release.apk" "app/build/outputs/apk/release/${namedApkFile}"
+            elif [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+              cp "app/build/outputs/apk/release/app-release-unsigned.apk" "app/build/outputs/apk/release/${namedApkFile}"
+            fi
+          else
+            if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+              cp "app/build/outputs/apk/debug/app-debug.apk" "app/build/outputs/apk/debug/${namedApkFile}"
+            fi
+          fi
 ${artifactStep}
 ${releaseStep}
 ${resendNotificationStep}` : '';

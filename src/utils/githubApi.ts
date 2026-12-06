@@ -396,6 +396,20 @@ export async function getLatestRelease(
   }
 }
 
+export async function listReleases(
+  token: string,
+  owner: string,
+  repo: string
+): Promise<ReleaseInfo[]> {
+  const octokit = getOctokit(token);
+  try {
+    const res = await octokit.rest.repos.listReleases({ owner, repo, per_page: 20 });
+    return res.data as ReleaseInfo[];
+  } catch (err) {
+    return [];
+  }
+}
+
 export async function listUserRepos(
   token: string,
   username?: string

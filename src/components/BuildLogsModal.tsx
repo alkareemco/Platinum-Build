@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, Download, ExternalLink, X, Play, Package, Tag } from 'lucide-react';
 import { AppConfig, WorkflowRun, Artifact, ReleaseInfo } from '../types';
-import { getWorkflowRuns, getRunArtifacts, getLatestRelease, ensureWorkflowAndTrigger } from '../utils/githubApi';
+import {
+  getWorkflowRuns,
+  getRunArtifacts,
+  getLatestRelease,
+  listReleases,
+  ensureWorkflowAndTrigger,
+} from '../utils/githubApi';
 
 interface BuildLogsModalProps {
   app: AppConfig | null;
@@ -20,8 +26,10 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [selectedRun, setSelectedRun] = useState<WorkflowRun | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
-  const [release, setRelease] = useState<ReleaseInfo | null>(null);
+  const [releases, setReleases] = useState<ReleaseInfo[]>([]);
+  const [latestRelease, setLatestRelease] = useState<ReleaseInfo | null>(null);
   const [dispatching, setDispatching] = useState(false);
+  const [downloadingArtifactId, setDownloadingArtifactId] = useState<number | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,15 +44,22 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
     setTriggerError(null);
     const targetOwner = app.ownerLogin || userLogin;
     try {
-      const runList = await getWorkflowRuns(token, targetOwner, app.repoName);
+      const [runList, releaseList, latestRel] = await Promise.all([
+        getWorkflowRuns(token, targetOwner, app.repoName),
+        listReleases(token, targetOwner, app.repoName),
+        getLatestRelease(token, targetOwner, app.repoName),
+      ]);
       setRuns(runList);
+      setReleases(releaseList);
+      setLatestRelease(latestRel);
       if (runList.length > 0) {
         setSelectedRun(runList[0]);
         const arts = await getRunArtifacts(token, targetOwner, app.repoName, runList[0].id);
         setArtifacts(arts);
+      } else {
+        setSelectedRun(null);
+        setArtifacts([]);
       }
-      const rel = await getLatestRelease(token, targetOwner, app.repoName);
-      setRelease(rel);
     } catch (e) {
       console.error(e);
     } finally {
@@ -78,7 +93,68 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
     }
   };
 
+  const handleAuthenticatedArtifactDownload = async (art: Artifact) => {
+    if (!token) return;
+    setDownloadingArtifactId(art.id);
+    setTriggerError(null);
+    try {
+      const res = await fetch(art.archive_download_url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `${art.name}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+    } catch (e: any) {
+      setTriggerError(`Gagal mengunduh artifact: ${e?.message || 'Periksa akses token.'}`);
+    } finally {
+      setDownloadingArtifactId(null);
+    }
+  };
+
   if (!app) return null;
+
+  const targetOwner = app.ownerLogin || userLogin;
+  const apkSlug =
+    (app.appName || app.repoName).toLowerCase().replace(/[^a-z0-9]/g, '') || 'app';
+  const buildMode = app.buildType || 'debug';
+  const expectedApkName = `${apkSlug}-${buildMode}.apk`;
+
+  const matchedRelease: ReleaseInfo | null = selectedRun
+    ? releases.find(
+        (r) =>
+          r.tag_name === `v${selectedRun.run_number}` ||
+          r.tag_name === `v${selectedRun.run_number}-ios`
+      ) || latestRelease
+    : latestRelease;
+
+  const getDirectDownloadUrlForArtifact = (art: Artifact): string | null => {
+    if (!selectedRun) return null;
+    if (matchedRelease && matchedRelease.assets.length > 0) {
+      const preferred =
+        matchedRelease.assets.find((a) => a.name.endsWith('.apk') || a.name.endsWith('.ipa')) ||
+        matchedRelease.assets[0];
+      if (preferred?.browser_download_url) {
+        return preferred.browser_download_url;
+      }
+    }
+    if (!app.isPrivate && selectedRun.conclusion === 'success' && app.outputType !== 'artifact') {
+      const isIos = art.name.toLowerCase().includes('ipa');
+      const fallbackFile = isIos ? `${apkSlug}-iOS-${buildMode}.ipa` : expectedApkName;
+      return `https://github.com/${targetOwner}/${app.repoName}/releases/download/v${selectedRun.run_number}/${fallbackFile}`;
+    }
+    return null;
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150">
@@ -88,7 +164,7 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
           <div>
             <h3 className="font-semibold text-base flex items-center space-x-2">
               <span>Riwayat Build</span>
-              <span className="text-slate-400 font-mono text-xs">{app.ownerLogin || userLogin}/{app.repoName}</span>
+              <span className="text-slate-400 font-mono text-xs">{targetOwner}/{app.repoName}</span>
             </h3>
             <p className="text-[11px] text-slate-400 font-mono">{app.appId}</p>
           </div>
@@ -193,7 +269,42 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                {matchedRelease && matchedRelease.assets.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="font-semibold text-slate-700 text-xs uppercase tracking-wider flex items-center space-x-1.5">
+                      <Tag className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Release {matchedRelease.tag_name}</span>
+                    </h4>
+                    <div className="space-y-2">
+                      {matchedRelease.assets.map((asset) => {
+                        const directUrl =
+                          asset.browser_download_url ||
+                          `https://github.com/${targetOwner}/${app.repoName}/releases/download/${matchedRelease.tag_name}/${asset.name}`;
+                        return (
+                          <div key={asset.id} className="p-3.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 text-xs font-mono truncate">{asset.name}</div>
+                              <div className="text-[10px] text-slate-500 font-mono truncate">
+                                {(asset.size / (1024 * 1024)).toFixed(2)} MB
+                              </div>
+                            </div>
+                            <a
+                              href={directUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Unduh APK</span>
+                            </a>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2 pt-2 border-t border-slate-200">
                   <h4 className="font-semibold text-slate-700 text-xs uppercase tracking-wider flex items-center space-x-1.5">
                     <Package className="w-3.5 h-3.5 text-slate-500" />
                     <span>Artifacts</span>
@@ -206,58 +317,43 @@ export const BuildLogsModal: React.FC<BuildLogsModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {artifacts.map((art) => (
-                        <div key={art.id} className="p-3.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between">
-                          <div>
-                            <div className="font-semibold text-slate-900 text-xs font-mono">{art.name}</div>
-                            <div className="text-[10px] text-slate-500">
-                              {(art.size_in_bytes / (1024 * 1024)).toFixed(2)} MB • {new Date(art.created_at).toLocaleTimeString()}
+                      {artifacts.map((art) => {
+                        const releaseDirectUrl = getDirectDownloadUrlForArtifact(art);
+                        return (
+                          <div key={art.id} className="p-3.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 text-xs font-mono truncate">{art.name}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {(art.size_in_bytes / (1024 * 1024)).toFixed(2)} MB • {new Date(art.created_at).toLocaleTimeString()}
+                              </div>
                             </div>
+                            {releaseDirectUrl ? (
+                              <a
+                                href={releaseDirectUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shrink-0"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Unduh</span>
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAuthenticatedArtifactDownload(art)}
+                                disabled={downloadingArtifactId === art.id}
+                                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition disabled:opacity-50 shrink-0"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{downloadingArtifactId === art.id ? 'Mengunduh...' : 'Unduh ZIP'}</span>
+                              </button>
+                            )}
                           </div>
-                          <a
-                            href={art.archive_download_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Unduh</span>
-                          </a>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-
-                {release && release.assets.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200">
-                    <h4 className="font-semibold text-slate-700 text-xs uppercase tracking-wider flex items-center space-x-1.5">
-                      <Tag className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Release {release.tag_name}</span>
-                    </h4>
-                    <div className="space-y-2">
-                      {release.assets.map((asset) => (
-                        <div key={asset.id} className="p-3.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between">
-                          <div>
-                            <div className="font-semibold text-slate-900 text-xs font-mono">{asset.name}</div>
-                            <div className="text-[10px] text-slate-500 font-mono">
-                              {(asset.size / (1024 * 1024)).toFixed(2)} MB
-                            </div>
-                          </div>
-                          <a
-                            href={asset.browser_download_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Unduh</span>
-                          </a>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
               </div>
             ) : (

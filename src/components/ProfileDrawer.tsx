@@ -17,7 +17,8 @@ import {
   Star,
   LayoutDashboard,
   Github,
-  Search
+  Search,
+  BookOpen
 } from 'lucide-react';
 import { AppConfig, GitHubUser } from '../types';
 
@@ -35,6 +36,7 @@ interface ProfileDrawerProps {
   onSelectAppForLogs: (app: AppConfig) => void;
   onQuickRebuild: (app: AppConfig) => void;
   onLogout: () => void;
+  onOpenTutorial?: () => void;
 }
 
 export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
@@ -51,6 +53,7 @@ export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
   onSelectAppForLogs,
   onQuickRebuild,
   onLogout,
+  onOpenTutorial,
 }) => {
   const isLoggedIn = Boolean(user && hasToken);
 
@@ -212,6 +215,19 @@ export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
                   >
                     <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isSyncingRepos ? 'animate-spin text-slate-900' : ''}`} />
                     <span>{isSyncingRepos ? 'Menyinkronkan...' : 'Sync GitHub'}</span>
+                  </button>
+                )}
+
+                {onOpenTutorial && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenTutorial();
+                    }}
+                    className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 font-medium flex items-center space-x-2.5 transition text-left"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Panduan Pengguna</span>
                   </button>
                 )}
               </div>
