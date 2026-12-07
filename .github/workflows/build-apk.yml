@@ -8,7 +8,7 @@ on:
 jobs:
   build-ios:
     name: Build iPhone iOS (DEBUG)
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: write
     timeout-minutes: 40
@@ -20,14 +20,45 @@ jobs:
       - name: Prepare source files
         run: |
           mkdir -p app
-          if [ -f "Platinum-Build.zip" ]; then unzip -o "Platinum-Build.zip" -d app; elif [ -d "app" ] && [ -f "app/package.json" ]; then echo "OK"; elif [ -f "package.json" ]; then cp -r ./* app/ 2>/dev/null || true; fi
-          if [ ! -f "app/package.json" ]; then PKG_PATH=$(find app -name "package.json" -not -path "*/node_modules/*" | head -n 1); if [ -n "$PKG_PATH" ]; then SUBDIR=$(dirname "$PKG_PATH"); if [ "$SUBDIR" != "app" ]; then cp -r "$SUBDIR"/* "app/" 2>/dev/null || true; fi; fi; fi
-          if [ ! -f "app/package.json" ]; then echo '{"name":"app","private":true,"version":"1.0.0","type":"module","scripts":{"build":"vite build --base=./"}}' > app/package.json; fi
+          if [ -f "Platinum-Build.zip" ]; then
+            unzip -o "Platinum-Build.zip" -d app
+          elif [ -d "app" ] && [ -f "app/package.json" ]; then
+            echo "Source files already present in app/"
+          elif [ -f "package.json" ]; then
+            cp -r ./* app/ 2>/dev/null || true
+          fi
+          if [ ! -f "app/package.json" ]; then
+            PKG_PATH=$(find app -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+            if [ -n "$PKG_PATH" ]; then
+              SUBDIR=$(dirname "$PKG_PATH")
+              if [ "$SUBDIR" != "app" ]; then
+                cp -r "$SUBDIR"/* "app/" 2>/dev/null || true
+                cp -r "$SUBDIR"/.* "app/" 2>/dev/null || true
+              fi
+            fi
+          fi
+          if [ ! -f "app/package.json" ]; then
+            echo '{"name":"app","private":true,"version":"1.0.0","type":"module","scripts":{"build":"vite build --base=./"}}' > app/package.json
+          fi
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Inject Environment Secrets (.env)
+        working-directory: app
+        run: |
+          touch .env .env.local
+          if [ -n "${{ secrets.GEMINI_API_KEY }}" ]; then
+            echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env
+            echo "VITE_GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env
+            echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env.local
+            echo "VITE_GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env.local
+          fi
+          if [ -n "${{ secrets.RESEND_API_KEY }}" ]; then
+            echo "RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}" >> .env
+          fi
 
       - name: Install dependencies & Build Web
         working-directory: app
@@ -137,7 +168,7 @@ jobs:
               fs.writeFileSync("vite.config.ts", vcfg, "utf8");
             }
           '
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6 --save --legacy-peer-deps
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6 @capacitor/local-notifications@6 @capacitor/haptics@6 @capacitor/status-bar@6 --save --legacy-peer-deps
           node -e '
             const fs = require("fs");
             for (const f of fs.readdirSync(".")) {
@@ -201,8 +232,24 @@ jobs:
               if (changed) fs.writeFileSync(viteCfgPath, vcfg, "utf8");
             }
           '
-          npm run build || npx vite build --base=./ || true
-          if [ ! -d "dist" ] || [ ! -f "dist/index.html" ]; then if [ -d "build" ] && [ -f "build/index.html" ]; then mkdir -p dist && cp -r build/* dist/; elif [ -d "out" ] && [ -f "out/index.html" ]; then mkdir -p dist && cp -r out/* dist/; fi; fi
+          if grep -q '"build":' package.json 2>/dev/null; then
+            npm run build || npx vite build --base=./ || true
+          else
+            npx vite build --base=./ || npm run build || true
+          fi
+          if [ ! -d "dist" ] || [ ! -f "dist/index.html" ]; then
+            if [ -d "build" ] && [ -f "build/index.html" ]; then
+              mkdir -p dist && cp -r build/* dist/
+            elif [ -d "out" ] && [ -f "out/index.html" ]; then
+              mkdir -p dist && cp -r out/* dist/
+            elif [ -f "dist/public/index.html" ]; then
+              cp -r dist/public/* dist/
+            fi
+          fi
+          if [ ! -f "dist/index.html" ]; then
+            echo "ERROR: dist/index.html was not generated"
+            exit 1
+          fi
           node -e '
             const fs = require("fs");
             if (fs.existsSync("dist/index.html")) {
@@ -227,39 +274,66 @@ jobs:
           npx cap add ios || true
           npx cap sync ios
 
+          ICON_SRC=""
+          for f in icon.png icon.jpg icon.svg app-icon.png public/icon.png public/icon.jpg public/icon.svg; do
+            if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
+          done
+          if [ -z "$ICON_SRC" ]; then ICON_SRC=$(find . -maxdepth 3 -name "icon.png" | head -n 1); fi
+          if [ -z "$ICON_SRC" ]; then ICON_SRC=$(find . -maxdepth 3 -name "icon.jpg" | head -n 1); fi
+          if [ -n "$ICON_SRC" ]; then
+            mkdir -p assets
+            cp "$ICON_SRC" assets/icon.png 2>/dev/null || true
+            npx --yes @capacitor/assets generate --ios 2>/dev/null || true
+            npx cap sync ios
+          fi
+
       - name: Build iPhone iOS App (.IPA)
         working-directory: app/ios/App
         run: |
-          echo "🚀 Building iOS App..."
-          if [ "debug" == "release" ] && [ -n "" ]; then
-            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -destination 'generic/platform=iOS' archive -archivePath App.xcarchive || true
-            xcodebuild -exportArchive -archivePath App.xcarchive -exportOptionsPlist App/exportOptions.plist -exportPath output || true
-            if [ -d "output" ]; then cp output/*.ipa ../../platinum-build-iOS-release.ipa 2>/dev/null || true; fi
+          if [ -f "Podfile" ] && [ ! -d "App.xcworkspace" ]; then
+            pod install
+          fi
+          if [ -d "App.xcworkspace" ]; then
+            TARGET_FLAG="-workspace App.xcworkspace"
           else
-            echo "🚀 Building Unsigned Debug IPA (Tanpa Key)..."
-            xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -destination 'generic/platform=iOS' CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO archive -archivePath App.xcarchive || true
-            mkdir -p Payload
-            cp -r App.xcarchive/Products/Applications/*.app Payload/ 2>/dev/null || true
-            zip -r ../../platinum-build-iOS-debug.ipa Payload || true
+            TARGET_FLAG="-project App.xcodeproj"
           fi
 
-      - name: Upload iOS IPA as GitHub Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: platinum-build-debug-ipa
-          path: app/platinum-build-iOS-debug.ipa
-          retention-days: 90
+          if [ "debug" = "release" ] && [ -n "" ]; then
+            xcodebuild $TARGET_FLAG -scheme App -configuration Release -destination 'generic/platform=iOS' archive -archivePath build/App.xcarchive
+            if [ -f "App/exportOptions.plist" ]; then
+              xcodebuild -exportArchive -archivePath build/App.xcarchive -exportOptionsPlist App/exportOptions.plist -exportPath build/output
+              cp build/output/*.ipa "../../platinumbuild-ios-debug.ipa"
+            else
+              mkdir -p build/Payload
+              cp -R build/App.xcarchive/Products/Applications/*.app build/Payload/
+              (cd build && zip -qr "../../../platinumbuild-ios-debug.ipa" Payload)
+            fi
+          else
+            echo "Building Unsigned Debug IPA..."
+            rm -rf build
+            xcodebuild $TARGET_FLAG -scheme App -configuration Debug -destination 'generic/platform=iOS' CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" archive -archivePath build/App.xcarchive
+            mkdir -p build/Payload
+            cp -R build/App.xcarchive/Products/Applications/*.app build/Payload/
+            (cd build && zip -qr "../../../platinumbuild-ios-debug.ipa" Payload)
+          fi
+
+          if [ ! -f "../../platinumbuild-ios-debug.ipa" ]; then
+            echo "ERROR: platinumbuild-ios-debug.ipa was not created"
+            exit 1
+          fi
+
 
       - name: Create GitHub Release for iOS IPA
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main'
         with:
-          tag_name: v${{ github.run_number }}-ios
+          tag_name: v${{ github.run_number }}
           name: Platinum Build iOS IPA v${{ github.run_number }}
           body: |
-            ## 🍏 Platinum Build iOS (DEBUG) v${{ github.run_number }}
+            ## Platinum Build iOS (DEBUG) v${{ github.run_number }}
             - Automated iOS build from commit ${{ github.sha }}
-          files: app/platinum-build-iOS-debug.ipa
+          files: app/platinumbuild-ios-debug.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
